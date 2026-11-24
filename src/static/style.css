@@ -114,3 +114,11 @@ article.export-card {
     --pico-form-element-spacing-horizontal: 0.5rem; /* Reduces left/right padding */
     height: auto; /* Ensures the height adjusts to the new padding */
 }
+/* Live status under the Send Line Items button */
+.send-status {
+    margin: 0.5rem 0 0;
+    font-size: 0.9em;
+}
+.send-status small {
+    color: var(--pico-muted-color);
+}

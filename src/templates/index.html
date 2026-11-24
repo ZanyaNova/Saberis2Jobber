@@ -277,6 +277,10 @@
                                 style="width: 100%; margin: 0;">
                                 Send Line Items
                             </button>
+                            <p class="send-status" x-show="isSendingLineItems" x-cloak>
+                                <span x-text="`Sending to Jobber… ${sendElapsedSeconds}s`"></span><br>
+                                <small>This can take up to a minute.</small>
+                            </p>
                             <ul class="criteria-list">
                                 <template x-for="c in lineItemsCriteria" :key="c.text">
                                     <li :class="`criteria-item criteria-${c.state}`">
@@ -754,6 +758,7 @@
             isSendingMsrpDiscount: false,
             isSendingPriceOnly: false,
             isSendingLineItems: false,
+            sendElapsedSeconds: 0,
             selectedQuoteLineItemNames: [],
 
             // Jobber
@@ -1333,6 +1338,11 @@
                     return;
                 }
                 this.isSending = true;
+                this.sendElapsedSeconds = 0;
+                const sendStartedAt = Date.now();
+                const sendTimer = setInterval(() => {
+                    this.sendElapsedSeconds = Math.round((Date.now() - sendStartedAt) / 1000);
+                }, 1000);
 
                 const selectedRawExports = this.saberisExports.filter(exp =>
                     this.selectedExportIds.includes(exp.saberis_id)
@@ -1384,6 +1394,7 @@
                     console.error("Error sending to Jobber:", error);
                     alert(`An error occurred: ${error.message}`);
                 } finally {
+                    clearInterval(sendTimer);
                     this.isSending = false;
                 }
             },

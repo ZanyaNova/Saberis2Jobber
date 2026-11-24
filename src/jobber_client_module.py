@@ -5,6 +5,7 @@ Integrates with jobber_auth_flow to use valid access tokens.
 """
 import requests
 import re
+import time
 from typing import Any, Optional, Tuple, List, TypedDict, Union, Dict, cast
 
 from .jobber_auth_flow import get_valid_access_token
@@ -340,6 +341,28 @@ GraphQLMutationVariables = Union[
 GraphQLData = Dict[str, Any]
 
 
+class JobberThrottledError(RuntimeError):
+    """Jobber refused the request because the query-cost budget is used up."""
+    def __init__(self, message: str, suggested_wait: Optional[float] = None):
+        super().__init__(message)
+        self.suggested_wait = suggested_wait
+
+
+def _suggested_throttle_wait(response: Dict[str, Any]) -> Optional[float]:
+    """Seconds until enough budget is restored, from Jobber's cost extension, if present."""
+    try:
+        cost = response.get("extensions", {}).get("cost", {})
+        status = cost.get("throttleStatus", {})
+        requested = float(cost.get("requestedQueryCost"))
+        available = float(status.get("currentlyAvailable"))
+        restore_rate = float(status.get("restoreRate"))
+        if restore_rate <= 0:
+            return None
+        return max(requested - available, 0.0) / restore_rate + 1.0
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
 class JobberClient:
     def __init__(self, api_version: str = "2025-01-20"):
         self.api_version = api_version
@@ -362,8 +385,28 @@ class JobberClient:
             "X-JOBBER-GRAPHQL-VERSION": self.api_version,
         }
 
+    # Jobber rate-limits by query cost (leaky bucket). A throttled request is not
+    # executed, so it is safe to wait and resend it, mutations included.
+    THROTTLE_MAX_RETRIES = 6
+    THROTTLE_MAX_WAIT_SECONDS = 30.0
+
     def _post(self, query: str, variables: Optional[GraphQLMutationVariables] = None) -> GraphQLData:
-        """Helper method to make POST requests to the Jobber GraphQL API."""
+        """POST to the Jobber GraphQL API, waiting and retrying when Jobber throttles us."""
+        attempt = 0
+        while True:
+            try:
+                return self._post_once(query, variables)
+            except JobberThrottledError as e:
+                attempt += 1
+                if attempt > self.THROTTLE_MAX_RETRIES:
+                    raise
+                wait = e.suggested_wait if e.suggested_wait is not None else 2.0 ** attempt
+                wait = min(max(wait, 1.0), self.THROTTLE_MAX_WAIT_SECONDS)
+                print(f"WARN: Jobber throttled the request (attempt {attempt}/{self.THROTTLE_MAX_RETRIES}); retrying in {wait:.1f}s.")
+                time.sleep(wait)
+
+    def _post_once(self, query: str, variables: Optional[GraphQLMutationVariables] = None) -> GraphQLData:
+        """Makes a single POST request to the Jobber GraphQL API."""
         headers = self._get_headers() # Ensures a valid token is used or raises ConnectionRefusedError
         payload: Dict[str, Any] = {"query": query, "variables": variables or {}}
 
@@ -418,6 +461,11 @@ class JobberClient:
                             line: Optional[int] = loc_item.get('line')
                             column: Optional[int] = loc_item.get('column')
                             print(f"    Location {loc_idx+1}: Line {line if line is not None else 'N/A'}, Column {column if column is not None else 'N/A'}")
+                if any((err.get('extensions') or {}).get('code') == 'THROTTLED' for err in errors_list):
+                    raise JobberThrottledError(
+                        f"GraphQL errors for {log_query_identifier}: {'; '.join(error_messages_list)}",
+                        _suggested_throttle_wait(gql_response_dict),
+                    )
                 raise RuntimeError(f"GraphQL errors for {log_query_identifier}: {'; '.join(error_messages_list)}")
 
             response_data: Optional[Dict[str, Any]] = gql_response.get("data")
@@ -458,6 +506,7 @@ class JobberClient:
         """
         Fetches all products and services from Jobber, handling pagination.
         Returns a list of dictionaries, each with 'id', 'name', and 'internalUnitCost'.
+        Raises RuntimeError (or ConnectionRefusedError) if any page cannot be fetched.
         """
         print("INFO: Fetching all products and services from Jobber...")
         all_products: List[Dict[str, Any]] = []
@@ -465,7 +514,7 @@ class JobberClient:
 
         query = """
         query GetAllProducts($cursor: String) {
-          productOrServices(first: 250, after: $cursor) {
+          productOrServices(first: 100, after: $cursor) {
             edges {
               cursor
               node {
@@ -505,9 +554,11 @@ class JobberClient:
                     break # Exit the loop if there are no more pages
 
             except (ConnectionRefusedError, requests.exceptions.RequestException, RuntimeError) as e:
-                print(f"ERROR: Failed to fetch products and services from Jobber: {e}")
-                # Return what we have so far, or an empty list if it fails on the first go.
-                break 
+                # Never return a partial catalog: callers use it to decide whether a product
+                # already exists, and a missing entry makes Jobber reject the whole batch with
+                # "A product or service already exists with that name".
+                print(f"ERROR: Failed to fetch products and services from Jobber after {len(all_products)} item(s): {e}")
+                raise RuntimeError(f"Could not load the full Jobber product catalog: {e}") from e
         
         print(f"SUCCESS: Retrieved {len(all_products)} products and services.")
         return all_products

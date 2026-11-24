@@ -213,6 +213,7 @@ def send_to_jobber():
     all_desired_line_items = list(aggregated_items.values())
 
     # --- Step 1: (REVISED) Manage ProductOrService updates ---
+    existing_products_list: List[Dict[str, Any]] = []
     if item_type == 'Job':
         # Fetch the entire product list ONCE before the loop.
         try:
@@ -269,8 +270,9 @@ def send_to_jobber():
                     items_to_update.append({"lineItemId": existing_id, "quantity": desired_item['quantity']})
             else:
                 if existing_product_names is None:
-                    existing_products = jobber_client.get_all_products_and_services()
-                    existing_product_names = {p['name'] for p in existing_products}
+                    # Reuse the catalog fetched in Step 1 (it already includes products
+                    # created there) instead of paging through the whole catalog again.
+                    existing_product_names = {p['name'] for p in existing_products_list}
                 
                 assert existing_product_names is not None
                 product_exists = desired_item['name'] in existing_product_names
