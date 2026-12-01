@@ -39,4 +39,6 @@ EXPOSE 8080
 
 # Define the command to run your app using Gunicorn
 # This tells Gunicorn to look for the 'app' object in the 'main' module inside the 'src' package.
-CMD ["gunicorn", "--bind", "0.0.0.0:8080", "src.main:app"]
+# --timeout 300 matches the Cloud Run request timeout. Gunicorn's default of 30s kills
+# the worker mid-request when a send has to wait out Jobber's rate limit.
+CMD ["gunicorn", "--bind", "0.0.0.0:8080", "--timeout", "300", "src.main:app"]

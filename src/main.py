@@ -215,9 +215,12 @@ def send_to_jobber():
     # --- Step 1: (REVISED) Manage ProductOrService updates ---
     existing_products_list: List[Dict[str, Any]] = []
     if item_type == 'Job':
-        # Fetch the entire product list ONCE before the loop.
+        # Look up only the products this send needs. The full catalog is far too
+        # large to read within a request.
         try:
-            existing_products_list = jobber_client.get_all_products_and_services()
+            existing_products_list = jobber_client.find_products_by_name(
+                [item.get('name') for item in all_desired_line_items]
+            )
         except Exception as e:
             return jsonify({"error": f"Failed to get existing Jobber products: {e}"}), 500
 
@@ -270,8 +273,8 @@ def send_to_jobber():
                     items_to_update.append({"lineItemId": existing_id, "quantity": desired_item['quantity']})
             else:
                 if existing_product_names is None:
-                    # Reuse the catalog fetched in Step 1 (it already includes products
-                    # created there) instead of paging through the whole catalog again.
+                    # Reuse the Step 1 lookup. After Step 1 it holds every product this
+                    # send needs, including the ones just created.
                     existing_product_names = {p['name'] for p in existing_products_list}
                 
                 assert existing_product_names is not None

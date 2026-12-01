@@ -279,7 +279,7 @@
                             </button>
                             <p class="send-status" x-show="isSendingLineItems" x-cloak>
                                 <span x-text="`Sending to Jobber… ${sendElapsedSeconds}s`"></span><br>
-                                <small>This can take up to a minute.</small>
+                                <small>Large orders can take up to a minute.</small>
                             </p>
                             <ul class="criteria-list">
                                 <template x-for="c in lineItemsCriteria" :key="c.text">

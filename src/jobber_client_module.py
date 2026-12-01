@@ -502,66 +502,57 @@ class JobberClient:
             print(f"ERROR: A network request to Jobber API failed for {log_query_identifier} ({error_type_name}): {e}")
             raise
     
-    def get_all_products_and_services(self) -> List[Dict[str, Any]]:
-        """
-        Fetches all products and services from Jobber, handling pagination.
-        Returns a list of dictionaries, each with 'id', 'name', and 'internalUnitCost'.
-        Raises RuntimeError (or ConnectionRefusedError) if any page cannot be fetched.
-        """
-        print("INFO: Fetching all products and services from Jobber...")
-        all_products: List[Dict[str, Any]] = []
-        cursor: Optional[str] = None
+    # How many name lookups to put in one request, and how many matches to ask for per
+    # lookup. A lookup costs ~18 points against Jobber's 10,000-point budget.
+    PRODUCT_LOOKUP_BATCH_SIZE = 20
+    PRODUCT_LOOKUP_MATCHES = 10
 
-        query = """
-        query GetAllProducts($cursor: String) {
-          productOrServices(first: 100, after: $cursor) {
-            edges {
-              cursor
-              node {
-                id
-                name
-                internalUnitCost
-              }
-            }
-            pageInfo {
-              hasNextPage
-            }
-          }
-        }
+    def find_products_by_name(self, names: List[str]) -> List[Dict[str, Any]]:
         """
+        Looks up products and services by exact name.
 
-        while True:
+        Uses Jobber's `products(searchTerm:)` search, several names per request, so the
+        cost depends on how many names are asked for and not on the size of the catalog
+        (reading the whole catalog takes minutes and exhausts the rate limit).
+
+        Returns a dict with 'id', 'name' and 'internalUnitCost' for each name that exists.
+        Raises RuntimeError (or ConnectionRefusedError) if any lookup fails, so callers
+        never mistake a failed lookup for "this product does not exist".
+        """
+        unique_names = list(dict.fromkeys(n for n in names if n))
+        found: Dict[str, Dict[str, Any]] = {}
+        print(f"INFO: Looking up {len(unique_names)} product name(s) in Jobber...")
+
+        for start in range(0, len(unique_names), self.PRODUCT_LOOKUP_BATCH_SIZE):
+            batch = unique_names[start:start + self.PRODUCT_LOOKUP_BATCH_SIZE]
+            declarations = ", ".join(f"$t{i}: String" for i in range(len(batch)))
+            lookups = " ".join(
+                f"p{i}: products(searchTerm: $t{i}, first: {self.PRODUCT_LOOKUP_MATCHES}) "
+                "{ nodes { id name internalUnitCost } }"
+                for i in range(len(batch))
+            )
+            query = f"query FindProductsByName({declarations}) {{ {lookups} }}"
+            variables = {f"t{i}": name for i, name in enumerate(batch)}
+
             try:
-                variables = {"cursor": cursor} if cursor else {}
                 raw_data = self._post(query, variables)
-
-                connection = raw_data.get("productOrServices", {})
-                edges = connection.get("edges", [])
-
-                for edge in edges:
-                    node = edge.get("node")
-                    if node and node.get("id") and node.get("name"):
-                        all_products.append({
-                            "id": node["id"],
-                            "name": node["name"],
-                            "internalUnitCost": node.get("internalUnitCost"),
-                        })
-
-                page_info = connection.get("pageInfo", {})
-                if page_info.get("hasNextPage") and edges:
-                    cursor = edges[-1].get("cursor")
-                else:
-                    break # Exit the loop if there are no more pages
-
             except (ConnectionRefusedError, requests.exceptions.RequestException, RuntimeError) as e:
-                # Never return a partial catalog: callers use it to decide whether a product
-                # already exists, and a missing entry makes Jobber reject the whole batch with
-                # "A product or service already exists with that name".
-                print(f"ERROR: Failed to fetch products and services from Jobber after {len(all_products)} item(s): {e}")
-                raise RuntimeError(f"Could not load the full Jobber product catalog: {e}") from e
-        
-        print(f"SUCCESS: Retrieved {len(all_products)} products and services.")
-        return all_products
+                print(f"ERROR: Failed to look up products in Jobber: {e}")
+                raise RuntimeError(f"Could not look up products in Jobber: {e}") from e
+
+            for i, name in enumerate(batch):
+                nodes = (raw_data.get(f"p{i}") or {}).get("nodes") or []
+                # The search is fuzzy; only an exact name match counts.
+                match = next((n for n in nodes if n and n.get("name") == name and n.get("id")), None)
+                if match:
+                    found[name] = {
+                        "id": match["id"],
+                        "name": match["name"],
+                        "internalUnitCost": match.get("internalUnitCost"),
+                    }
+
+        print(f"SUCCESS: {len(found)} of {len(unique_names)} product name(s) already exist in Jobber.")
+        return list(found.values())
 
     def get_jobs(self, cursor: Optional[str] = None) -> JobPageGQL:
         """
@@ -775,8 +766,15 @@ class JobberClient:
             try:
                 raw_data = self._post(mutation, variables)
                 result = raw_data.get("productsAndServicesCreate", {})
-                if result.get("userErrors"):
-                    return False, f"Error creating product: {result['userErrors']}"
+                user_errors = result.get("userErrors")
+                if user_errors:
+                    if any("already exists" in str(err.get("message", "")).lower() for err in user_errors):
+                        # The name lookup missed it (Jobber's search can lag behind a product
+                        # created moments ago). It exists, which is all the caller needs.
+                        print(f"INFO: '{product_name}' already exists in Jobber; leaving it as is.")
+                        existing_products.append({"name": product_name})
+                        return True, f"Product '{product_name}' already exists."
+                    return False, f"Error creating product: {user_errors}"
 
                 # --- IMPORTANT: Add the newly created product to our local list ---
                 new_product = result.get("productOrService")

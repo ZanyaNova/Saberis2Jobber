@@ -13,7 +13,13 @@ docker tag saberis2jobber-app us-west3-docker.pkg.dev/saberis2jobber-471209/sabe
 
 docker push us-west3-docker.pkg.dev/saberis2jobber-471209/saberis2jobber/app:latest
 
-THEN deploy on the website
+THEN deploy (keeps the existing environment variables and settings):
+
+gcloud run deploy saberis2jobber --image us-west3-docker.pkg.dev/saberis2jobber-471209/saberis2jobber/app:latest --region us-west3 --project saberis2jobber-471209
+
+To roll back, send traffic to the previous revision:
+
+gcloud run services update-traffic saberis2jobber --to-revisions REVISION_NAME=100 --region us-west3 --project saberis2jobber-471209
 
 ---
 
